@@ -25,33 +25,11 @@ private nonisolated(unsafe) let logDateFormatter: ISO8601DateFormatter = {
     return f
 }()
 
-/// Get or create the persistent log file handle.
-/// Rotates the log if it exceeds `maxLogSize`.
-private func getLogHandle() -> FileHandle? {
-    logLock.withLock { handle in
-        if let h = handle {
-            // Check size and rotate if needed
-            if (try? h.seekToEnd()) ?? 0 >= maxLogSize {
-                try? h.close()
-                rotateLog()
-                return openLogHandle()
-            }
-            return h
-        }
-        let h = openLogHandle()
-        handle = h
-        return h
-    }
-}
-
-private func openLogHandle() -> FileHandle? {
-    guard let h = try? FileHandle(forWritingTo: logURL) else {
-        // File doesn't exist yet — create it
+private func openLogHandle() throws -> FileHandle {
+    if !FileManager.default.fileExists(atPath: logURL.path) {
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        return try? FileHandle(forWritingTo: logURL)
     }
-    _ = try? h.seekToEnd()
-    return h
+    return try FileHandle(forWritingTo: logURL)
 }
 
 private func rotateLog() {
@@ -132,10 +110,24 @@ func extensionLog(_ message: String) {
     let ts = logDateFormatter.string(from: Date())
     let line = "[\(ts)] \(message)\n"
     guard let data = line.data(using: .utf8) else { return }
-    guard let handle = getLogHandle() else {
-        // Last resort — write directly (creates file if missing)
-        try? data.write(to: logURL, options: .atomic)
-        return
+    // Keep rotation and writing in one critical section: no writer may retain a
+    // handle after another writer closes it during rotation.
+    logLock.withLock { handle in
+        do {
+            if handle == nil {
+                handle = try openLogHandle()
+            }
+            if let current = handle, try current.seekToEnd() >= maxLogSize {
+                try current.close()
+                handle = nil
+                rotateLog()
+                handle = try openLogHandle()
+            }
+            try handle?.write(contentsOf: data)
+        } catch {
+            // Logging is best-effort. Reopen on the next call after an I/O failure.
+            try? handle?.close()
+            handle = nil
+        }
     }
-    handle.write(data)
 }
