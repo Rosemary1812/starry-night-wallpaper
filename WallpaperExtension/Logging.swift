@@ -29,7 +29,9 @@ private func openLogHandle() throws -> FileHandle {
     if !FileManager.default.fileExists(atPath: logURL.path) {
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
     }
-    return try FileHandle(forWritingTo: logURL)
+    let handle = try FileHandle(forWritingTo: logURL)
+    try handle.seekToEnd()
+    return handle
 }
 
 private func rotateLog() {
