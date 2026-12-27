@@ -44,6 +44,27 @@ struct SendableBox<T>: @unchecked Sendable { let value: T }
 enum Lifecycle {
     static let queue = DispatchQueue(label: "local.starrynight.flow.lifecycle")
 
+    // The host sends hostDidWake before rebuilding its windows. Coalesce
+    // duplicate connections and workspace notifications, then look up live
+    // surfaces at execution time so invalidated contexts cannot be revived.
+    nonisolated(unsafe) private static var wakeLayout: DispatchWorkItem?
+
+    static func scheduleWakeLayout() {
+        queue.async {
+            wakeLayout?.cancel()
+            let item = DispatchWorkItem {
+                wakeLayout = nil
+                let state = WallpaperState.shared
+                for key in state.desktopKeys() where teardownTimers[key] == nil {
+                    guard let geometry = WallpaperGeometry.current(display: key.displayID) else { continue }
+                    state.layout(key, geometry: geometry, force: true)
+                }
+            }
+            wakeLayout = item
+            queue.asyncAfter(deadline: .now() + .milliseconds(350), execute: item)
+        }
+    }
+
     /// Pending per-display teardown timers. Touched ONLY on `queue`.
     nonisolated(unsafe) static var teardownTimers: [DisplayKey: DispatchWorkItem] = [:]
 
@@ -262,22 +283,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         if let existing = WallpaperState.shared.context(for: key) {
             traceLog("  [acquire] REUSE ctx=\(existing.contextId) display=\(key.displayID) storedVideoID=\(existing.videoID ?? "nil") newChoice=\(choiceConfiguration ?? "nil") renderer=\(existing.renderer.map { "#\($0.debugID)" } ?? "nil") videoURL=\(findVideoURL(forChoice: choiceConfiguration)?.lastPathComponent ?? "nil")")
 
-            // Geometry may have changed since this surface was created — a bigger/smaller
-            // display reconnected, or the same display switched resolution. The REUSE path
-            // otherwise keeps the original frame, so the wallpaper renders into a sub-region
-            // of the now-larger panel (issue #21). Re-frame the root + renderer layers to the
-            // new destination before re-hosting. Unchanged geometry (the common wake/revisit
-            // re-acquire) returns nil and skips the relayout.
-            if let resized = WallpaperState.shared.updateGeometryIfChanged(destSize: destSize, scaleFactor: scaleFactor, for: key) {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                resized.rootLayer.frame = CGRect(origin: .zero, size: destSize)
-                resized.rootLayer.contentsScale = scaleFactor
-                CATransaction.commit()
-                CATransaction.flush()
-                resized.renderer?.resize(to: destSize, scale: scaleFactor)
-                extensionLog("  [acquire] REUSE geometry changed → resized surface on display \(key.displayID) to \(destSize) @\(scaleFactor)x")
-            }
+            WallpaperState.shared.layout(key, geometry: WallpaperGeometry(size: destSize, scale: scaleFactor))
 
             guard let replyObj = createRemoteContextXPC(contextId: existing.contextId) else {
                 reply(nil, NSError(domain: "PhospheneExtension", code: 3, userInfo: nil)); return
@@ -353,12 +359,9 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
 
         let layerFrame = CGRect(origin: .zero, size: destSize)
         let rootLayer = CALayer()
-        rootLayer.frame = layerFrame
-        rootLayer.contentsScale = scaleFactor
         rootLayer.contentsGravity = .resizeAspectFill
         if let cachedStill { rootLayer.contents = cachedStill }
-        caContext.layer = rootLayer
-        CATransaction.flush()
+        WallpaperGeometry(size: destSize, scale: scaleFactor).publish(content: rootLayer, to: caContext)
 
         guard let replyObj = createRemoteContextXPC(contextId: contextId) else {
             reply(nil, NSError(domain: "PhospheneExtension", code: 3, userInfo: nil)); return
@@ -877,6 +880,8 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
     }
 
     func handleNotification(withNamed name: Any?, reply: @escaping @Sendable ((any Error)?) -> Void) {
+        markServed()
+        if WallpaperGeometry.isHostWake(name) { Lifecycle.scheduleWakeLayout() }
         traceLog("handleNotification(\(name ?? "nil"))")
         reply(nil)
     }

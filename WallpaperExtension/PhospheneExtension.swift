@@ -85,6 +85,7 @@ final class PhospheneExtension: NSObject, AppExtension {
             object: nil, queue: .main,
         ) { _ in
             WallpaperState.shared.isDisplayAsleep = false
+            Lifecycle.scheduleWakeLayout()
             Self.recomputeAndApplyPolicy()
             ShuffleController.shared.noteWake()
             extensionLog("[Extension] Displays awake — recomputed policy (locked: \(WallpaperState.shared.isScreenLocked))")

@@ -74,8 +74,6 @@ final class VideoRenderer: @unchecked Sendable {
 
         let displayLayer = AVSampleBufferDisplayLayer()
         displayLayer.videoGravity = .resizeAspectFill
-        displayLayer.frame = rootLayer.bounds
-        displayLayer.contentsScale = rootLayer.contentsScale
         // Opaque: the per-surface context fix (each Space/lock surface owns its own
         // CAContext) is what stops the black, not this layer's opacity. Leaving the
         // layer non-opaque only adds a per-frame blend against what's behind it, which
@@ -111,9 +109,7 @@ final class VideoRenderer: @unchecked Sendable {
         self.videoTrack = videoTrack
 
         self.stillFrameLayer = CALayer()
-        stillFrameLayer.frame = rootLayer.bounds
         stillFrameLayer.contentsGravity = .resizeAspectFill
-        stillFrameLayer.contentsScale = rootLayer.contentsScale
         stillFrameLayer.opacity = 0
         stillFrameLayer.name = "phosphene.stillFrame"
 
@@ -141,6 +137,10 @@ final class VideoRenderer: @unchecked Sendable {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         rootLayer.sublayers?.filter { $0.name == "phosphene.stillFrame" }.forEach { $0.removeFromSuperlayer() }
+        // Read the current bounds at attachment, after async asset loading.
+        let geometry = WallpaperGeometry(size: rootLayer.bounds.size, scale: rootLayer.contentsScale)
+        geometry.pin(displayLayer)
+        geometry.pin(stillFrameLayer)
         rootLayer.addSublayer(displayLayer)
         rootLayer.addSublayer(stillFrameLayer)
         traceLog("  [Renderer #\(debugID)] CREATED for \(asset.url.lastPathComponent), displayLayer=\(ObjectIdentifier(displayLayer)), rootLayer sublayers=\((rootLayer.sublayers?.count ?? 0))")
@@ -228,25 +228,7 @@ final class VideoRenderer: @unchecked Sendable {
     /// runs to completion in FIFO order on one thread, rapid switching is naturally
     /// last-*requested*-wins with no cancellation bookkeeping — the only async hop is
     /// the renderer's `flush`, which is serialized and coalesces rapid switches.
-    /// Re-frame the video + still layers to a new destination geometry (points) and
-    /// backing scale — used when a display reconnects at, or switches to, a different
-    /// resolution. Both layers fill the root and are `resizeAspectFill`, so re-framing
-    /// them to the full bounds is all that's needed; the AVSampleBufferDisplayLayer
-    /// re-fits the decoded frames to the new size on the next composite. Synchronous,
-    /// inside an action-free flushed transaction, to match the acquire path's own layer
-    /// mutations (which run on the same Lifecycle queue, off the main thread).
-    func resize(to destSize: CGSize, scale: CGFloat) {
-        let bounds = CGRect(origin: .zero, size: destSize)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        displayLayer.frame = bounds
-        displayLayer.contentsScale = scale
-        stillFrameLayer.frame = bounds
-        stillFrameLayer.contentsScale = scale
-        CATransaction.commit()
-        CATransaction.flush()
-        traceLog("  [resize #\(debugID)] → \(destSize) @\(scale)x")
-    }
+
 
     func switchVideo(to url: URL) {
         traceLog("  [switchVideo #\(debugID)] REQUEST target=\(url.lastPathComponent)")
