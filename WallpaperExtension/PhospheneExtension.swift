@@ -85,6 +85,7 @@ final class PhospheneExtension: NSObject, AppExtension {
             object: nil, queue: .main,
         ) { _ in
             WallpaperState.shared.isDisplayAsleep = false
+            Lifecycle.scheduleWakeLayout()
             Self.recomputeAndApplyPolicy()
             ShuffleController.shared.noteWake()
             extensionLog("[Extension] Displays awake — recomputed policy (locked: \(WallpaperState.shared.isScreenLocked))")
@@ -115,6 +116,8 @@ final class PhospheneExtension: NSObject, AppExtension {
             object: nil, queue: .main,
         ) { _ in
             WallpaperState.shared.isScreenLocked = false
+            // A panel may still be inactive at the first host wake notification.
+            Lifecycle.scheduleWakeLayout()
             Self.recomputeAndApplyPolicy()
             ShuffleController.shared.noteWake()
             extensionLog("[Extension] Screen unlocked — recomputed policy")

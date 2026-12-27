@@ -153,21 +153,27 @@ final class WallpaperState: Sendable {
         return previous
     }
 
-    /// Record the destination geometry for a slot, returning the slot (with its live
-    /// `rootLayer`/`renderer`) only if the geometry actually changed since it was last
-    /// laid out. The common re-acquire (display wake, quick Space revisit, a switch that
-    /// reuses the id) carries the same size and returns nil — no relayout. A
-    /// disconnect→reconnect at a different resolution, or a bare mode change, returns the
-    /// slot so the caller can re-frame the layer tree.
-    func updateGeometryIfChanged(destSize: CGSize, scaleFactor: CGFloat, for key: DisplayKey) -> ActiveWallpaper? {
-        lock.withLock { state -> ActiveWallpaper? in
-            guard var context = state.contexts[key] else { return nil }
-            if context.destSize == destSize, context.scaleFactor == scaleFactor { return nil }
-            context.destSize = destSize
-            context.scaleFactor = scaleFactor
-            state.contexts[key] = context
-            return context
+    func desktopKeys() -> [DisplayKey] {
+        lock.withLock { state in
+            state.contexts.compactMap { $0.value.isPreview ? nil : $0.key }
         }
+    }
+
+    /// Called on Lifecycle.queue. Release the state lock before touching Core Animation.
+    func layout(_ key: DisplayKey, geometry: WallpaperGeometry, force: Bool = false) {
+        let surface = lock.withLock { state -> ActiveWallpaper? in
+            guard var slot = state.contexts[key],
+                  force || slot.destSize != geometry.size || slot.scaleFactor != geometry.scale
+            else { return nil }
+            slot.destSize = geometry.size
+            slot.scaleFactor = geometry.scale
+            state.contexts[key] = slot
+            return slot
+        }
+        guard let surface, let context = surface.caContext as? CAContext else { return }
+        let old = surface.rootLayer.frame
+        geometry.publish(content: surface.rootLayer, to: context)
+        extensionLog("[layout] display=\(key.displayID) context=\(surface.contextId) from=\(old) to=\(geometry.size) @\(geometry.scale)x forced=\(force)")
     }
 
     /// Update the videoID a slot is tracking after an in-place `switchVideo`
