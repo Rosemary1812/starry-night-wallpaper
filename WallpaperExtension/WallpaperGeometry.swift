@@ -30,10 +30,12 @@ struct WallpaperGeometry: Equatable {
         CATransaction.setDisableActions(true)
         let host = CALayer()
         pin(host)
+        CATransaction.lock()
         pin(content)
         content.sublayers?.forEach(pin)
         host.addSublayer(content)
         context.layer = host
+        CATransaction.unlock()
         CATransaction.commit()
         CATransaction.flush()
     }

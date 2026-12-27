@@ -136,6 +136,9 @@ final class VideoRenderer: @unchecked Sendable {
         // once rate=1.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // Serialize attachment with wake/resize even if asset loading completes
+        // on a different thread in the middle of a geometry change.
+        CATransaction.lock()
         rootLayer.sublayers?.filter { $0.name == "phosphene.stillFrame" }.forEach { $0.removeFromSuperlayer() }
         // Read the current bounds at attachment, after async asset loading.
         let geometry = WallpaperGeometry(size: rootLayer.bounds.size, scale: rootLayer.contentsScale)
@@ -143,6 +146,7 @@ final class VideoRenderer: @unchecked Sendable {
         geometry.pin(stillFrameLayer)
         rootLayer.addSublayer(displayLayer)
         rootLayer.addSublayer(stillFrameLayer)
+        CATransaction.unlock()
         traceLog("  [Renderer #\(debugID)] CREATED for \(asset.url.lastPathComponent), displayLayer=\(ObjectIdentifier(displayLayer)), rootLayer sublayers=\((rootLayer.sublayers?.count ?? 0))")
         if let stillImage, let stillBuffer = makeStillSampleBuffer(from: stillImage) {
             // Tag DisplayImmediately so the still is shown the instant it's enqueued,
@@ -228,8 +232,6 @@ final class VideoRenderer: @unchecked Sendable {
     /// runs to completion in FIFO order on one thread, rapid switching is naturally
     /// last-*requested*-wins with no cancellation bookkeeping — the only async hop is
     /// the renderer's `flush`, which is serialized and coalesces rapid switches.
-
-
     func switchVideo(to url: URL) {
         traceLog("  [switchVideo #\(debugID)] REQUEST target=\(url.lastPathComponent)")
         queue.async { [weak self] in
